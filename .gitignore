@@ -1,0 +1,68 @@
+# -----------------------
+# Miscellaneous
+# -----------------------
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
+
+# -----------------------
+# IntelliJ / Android Studio
+# -----------------------
+*.iml
+*.ipr
+*.iws
+.idea/
+modules.xml
+out/
+
+# -----------------------
+# VS Code
+# -----------------------
+.vscode/
+*.code-workspace
+
+# -----------------------
+# Flutter / Dart
+# -----------------------
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# -----------------------
+# Android
+# -----------------------
+**/android/local.properties
+**/android/key.properties
+**/android/.gradle
+**/android/app/build
+**/android/captures
+*.jks
+*.keystore
+
+# -----------------------
+# iOS / MacOS
+# -----------------------
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/app.flx
+**/ios/Flutter/gen_snapshot
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/flutter_export_environment.sh
+
+# -----------------------
+# Secrets & Environment
+# -----------------------
+.env
+.env.*
+!.env.example

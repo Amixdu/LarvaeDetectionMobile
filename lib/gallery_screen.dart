@@ -46,7 +46,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
       builder: (ctx) => const Center(child: CircularProgressIndicator()),
     );
 
-    final success = await _uploader.uploadVideo(videoFile);
+    final key = await _uploader.uploadVideo(videoFile);
+    final success = key != null;
 
     // Close loading indicator
     if (mounted) Navigator.pop(context);

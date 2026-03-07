@@ -1,18 +1,22 @@
 import 'dart:io';
+import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:path/path.dart' as path;
+import 'package:http_parser/http_parser.dart';
 
 // THE CONTRACT
-// Every backend (S3, Firebase, API) must implement this function.
+// Every backend (S3, Firebase, API) must implement this function and
+// return a storage key/identifier on success, or null on failure.
 abstract class VideoUploader {
-  Future<bool> uploadVideo(File videoFile);
+  Future<String?> uploadVideo(File videoFile);
 }
 
 class SupabaseUploader implements VideoUploader {
 
   @override
-  Future<bool> uploadVideo(File videoFile) async {
+  Future<String?> uploadVideo(File videoFile) async {
     try {
       // 1. Get Config
       final bucket = dotenv.env['SUPABASE_BUCKET']!;
@@ -24,10 +28,11 @@ class SupabaseUploader implements VideoUploader {
           .from(bucket)
           .upload(fileName, videoFile);
 
-      return true;
+      // Return the storage key (file name within the bucket)
+      return fileName;
     } catch (e) {
       print("Supabase Error: $e");
-      return false;
+      return null;
     }
   }
 }
@@ -38,61 +43,123 @@ class ApiUploader implements VideoUploader {
   ApiUploader({required this.apiUrl});
 
   @override
-  Future<bool> uploadVideo(File videoFile) async {
+  Future<String?> uploadVideo(File videoFile) async {
     try {
       var request = http.MultipartRequest('POST', Uri.parse(apiUrl));
       request.files.add(await http.MultipartFile.fromPath('file', videoFile.path));
 
       var response = await request.send();
-      return response.statusCode == 200;
+      if (response.statusCode == 200) {
+        // Backend-specific: if it returns a JSON body with a key/id,
+        // you can parse and return it here. For now, just return the
+        // local file path as a placeholder identifier.
+        return videoFile.path;
+      }
+      return null;
     } catch (e) {
       print("API Error: $e");
-      return false;
+      return null;
     }
   }
 }
 
 /// Uploads directly to an AWS S3 Bucket using a Public PUT request.
 class S3Uploader implements VideoUploader {
-  // We no longer need a constructor with arguments!
-
   @override
-  Future<bool> uploadVideo(File videoFile) async {
+  Future<String?> uploadVideo(File videoFile) async {
     try {
-      // 1. Get Config from Environment
-      final bucket = dotenv.env['AWS_BUCKET_NAME']!;
-      final region = dotenv.env['AWS_REGION']!;
-      final folder = dotenv.env['AWS_FOLDER_PATH'] ?? ''; // Optional
+      final backendBaseUrl = dotenv.env['BACKEND_BASE_URL']!;
+      final presignEndpoint = '$backendBaseUrl/generate-upload-url';
 
-      // 2. Generate Filename
-      final String timestamp = DateTime.now().millisecondsSinceEpoch.toString();
-      String fileName = "larva_$timestamp.mp4";
+      // Derive file extension from the actual file path, e.g. ".mp4" -> "mp4".
+      final rawExtension = path.extension(videoFile.path); // includes the leading dot if present
+      final sanitizedExtension = rawExtension.isNotEmpty
+          ? rawExtension.substring(1).toLowerCase()
+          : 'mp4';
 
-      if (folder.isNotEmpty) {
-        // Remove trailing slash if present to avoid double slashes
-        final cleanFolder = folder.endsWith('/')
-            ? folder.substring(0, folder.length - 1)
-            : folder;
-        fileName = "$cleanFolder/$fileName";
+      MediaType contentType;
+      
+      switch (sanitizedExtension) {
+        case 'mov':
+          contentType = MediaType('video', 'quicktime');
+          break;
+        case 'avi':
+          contentType = MediaType('video', 'x-msvideo');
+          break;
+        case 'mp4':
+        default:
+          contentType = MediaType('video', 'mp4');
+          break;
       }
 
-      // 3. Upload
-      final url = Uri.parse("https://$bucket.s3.$region.amazonaws.com/$fileName");
+      final apiKey = dotenv.env['API_KEY'];
 
-      print("S3 Uploading to: $url");
-
-      final response = await http.put(
-        url,
-        body: await videoFile.readAsBytes(),
+      final presignResponse = await http.post(
+        Uri.parse(presignEndpoint),
         headers: {
-          "Content-Type": "video/mp4",
+          'Content-Type': 'application/json',
+          if (apiKey != null) 'x-api-key': apiKey,
         },
+        body: jsonEncode({
+          'extension': sanitizedExtension,
+        }),
       );
 
-      return response.statusCode == 200;
+      if (presignResponse.statusCode != 200) {
+        print('Presign Error: HTTP ${presignResponse.statusCode} - ${presignResponse.body}');
+        return null;
+      }
+
+      final decoded = jsonDecode(presignResponse.body) as Map<String, dynamic>;
+
+      if (decoded['status'] != 'success') {
+        print('Presign Error: Unexpected response structure: $decoded');
+        return null;
+      }
+
+      final data = decoded['data'] as Map<String, dynamic>;
+      final urlData = data['url'] as Map<String, dynamic>;
+      final videoKey = data['video_key'] as String?;
+      final uploadUrl = urlData['url'] as String;
+      final fieldsDynamic = urlData['fields'] as Map<String, dynamic>;
+      final fields = fieldsDynamic.map((key, value) => MapEntry(key, value.toString()));
+
+      // 3. Perform form-based POST directly to S3 with the provided fields and file.
+      final uri = Uri.parse(uploadUrl);
+      final request = http.MultipartRequest('POST', uri);
+
+      // Add all policy fields returned by the backend.
+      request.fields.addAll(fields);
+
+      // Add the actual file under the expected 'file' field.
+      request.files.add(await http.MultipartFile.fromPath(
+        'file', 
+        videoFile.path,
+        contentType: contentType, // <--- Now it handles MOV and AVI correctly
+      ));
+
+      final uploadResponse = await request.send();
+
+      // S3 usually returns 204 or 201 for successful POST uploads, but accept any 2xx.
+      final statusCode = uploadResponse.statusCode;
+      final success = statusCode >= 200 && statusCode < 300;
+
+      if (!success) {
+        final responseString = await uploadResponse.stream.bytesToString();
+        print('S3 Upload Error: HTTP $statusCode');
+        print('S3 Error Body: $responseString');
+        return null;
+      }
+
+      if (videoKey == null) {
+        print('Presign Error: video_key missing from response: $decoded');
+        return null;
+      }
+
+      return videoKey;
     } catch (e) {
       print("S3 Error: $e");
-      return false;
+      return null;
     }
   }
 }

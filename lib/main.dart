@@ -81,7 +81,8 @@ class _CameraScreenState extends State<CameraScreen> {
       });
 
       // 2. Perform Upload
-      bool success = await _uploader.uploadVideo(File(galleryVideo.path));
+      final key = await _uploader.uploadVideo(File(galleryVideo.path));
+      final success = key != null;
 
       // 3. Show Result on Home Screen
       setState(() {
@@ -156,7 +157,9 @@ class _CameraScreenState extends State<CameraScreen> {
       _statusMessage = "Uploading...";
     });
 
-    bool success = await _uploader.uploadVideo(_processedFile!);
+    final key = await _uploader.uploadVideo(_processedFile!);
+    print('Uploaded video key: $key');
+    final success = key != null;
 
     if (success) {
       setState(() {
